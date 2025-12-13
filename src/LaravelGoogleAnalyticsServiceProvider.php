@@ -5,13 +5,11 @@ declare(strict_types=1);
 namespace Shammaa\LaravelGoogleAnalytics;
 
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Facades\Route;
 use Shammaa\LaravelGoogleAnalytics\Services\AnalyticsService;
 use Shammaa\LaravelGoogleAnalytics\Services\GoogleAnalyticsClient;
 use Shammaa\LaravelGoogleAnalytics\Services\SnapshotService;
 use Shammaa\LaravelGoogleAnalytics\Services\CacheService;
-use Shammaa\LaravelGoogleAnalytics\Services\ArticleViewTracker;
 
 class LaravelGoogleAnalyticsServiceProvider extends ServiceProvider
 {
@@ -58,13 +56,6 @@ class LaravelGoogleAnalyticsServiceProvider extends ServiceProvider
                 $app->make(SnapshotService::class)
             );
         });
-
-        // Register Article View Tracker
-        $this->app->singleton(ArticleViewTracker::class, function ($app) {
-            return new ArticleViewTracker(
-                config('analytics.article_tracking', [])
-            );
-        });
     }
 
     /**
@@ -96,75 +87,8 @@ class LaravelGoogleAnalyticsServiceProvider extends ServiceProvider
             ]);
         }
 
-        // Register scheduled commands
-        $this->registerScheduledCommands();
-
         // Register web routes
         $this->registerRoutes();
-    }
-
-    /**
-     * Register scheduled snapshot commands.
-     */
-    protected function registerScheduledCommands(): void
-    {
-        if (!$this->app->runningInConsole()) {
-            return;
-        }
-
-        // Only register schedule if storage is enabled
-        if (!config('analytics.storage.enabled', true)) {
-            return;
-        }
-
-        $schedule = $this->app->make(\Illuminate\Console\Scheduling\Schedule::class);
-
-        // Hourly snapshot
-        if (config('analytics.snapshots.hourly.enabled', true)) {
-            $schedule->command('analytics:snapshot hourly')
-                ->hourly()
-                ->withoutOverlapping()
-                ->runInBackground()
-                ->onOneServer();
-        }
-
-        // Daily snapshot
-        if (config('analytics.snapshots.daily.enabled', true)) {
-            $schedule->command('analytics:snapshot daily')
-                ->dailyAt(config('analytics.snapshots.daily.time', '00:05'))
-                ->withoutOverlapping()
-                ->onOneServer();
-        }
-
-        // Weekly snapshot
-        if (config('analytics.snapshots.weekly.enabled', true)) {
-            $schedule->command('analytics:snapshot weekly')
-                ->weeklyOn(
-                    config('analytics.snapshots.weekly.day', 1),
-                    config('analytics.snapshots.weekly.time', '00:10')
-                )
-                ->withoutOverlapping()
-                ->onOneServer();
-        }
-
-        // Monthly snapshot
-        if (config('analytics.snapshots.monthly.enabled', true)) {
-            $schedule->command('analytics:snapshot monthly')
-                ->monthlyOn(
-                    config('analytics.snapshots.monthly.day', 1),
-                    config('analytics.snapshots.monthly.time', '00:15')
-                )
-                ->withoutOverlapping()
-                ->onOneServer();
-        }
-
-        // Yearly snapshot
-        if (config('analytics.snapshots.yearly.enabled', true)) {
-            $schedule->command('analytics:snapshot yearly')
-                ->yearly()
-                ->withoutOverlapping()
-                ->onOneServer();
-        }
     }
 
     /**
@@ -212,6 +136,10 @@ class LaravelGoogleAnalyticsServiceProvider extends ServiceProvider
                 // Cache management
                 Route::post('/cache/clear', [\Shammaa\LaravelGoogleAnalytics\Http\Controllers\AnalyticsSnapshotController::class, 'clearCache'])
                     ->name('cache.clear');
+
+                // Workers status check
+                Route::get('/workers/status', [\Shammaa\LaravelGoogleAnalytics\Http\Controllers\AnalyticsSnapshotController::class, 'workersStatus'])
+                    ->name('workers.status');
             });
     }
 }

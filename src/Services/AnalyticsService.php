@@ -201,39 +201,132 @@ class AnalyticsService
     }
 
     /**
-     * Get top pages.
+     * Get top pages - fetch directly from Google Analytics API.
      */
     public function topPages(int $limit = 10, ?string $period = null): array
     {
         $period = $period ?? $this->period;
 
         return $this->cache->remember('pages', "top_{$limit}_{$period}", function () use ($limit, $period) {
-            $query = AnalyticsTopPage::query();
+            try {
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    ['pagePath', 'pageTitle'],
+                    ['screenPageViews', 'activeUsers', 'averageSessionDuration', 'bounceRate'],
+                    $dateRange['start'],
+                    $dateRange['end'],
+                    ['limit' => $limit]
+                );
 
-            if ($period === 'today') {
-                $query->forDate(today()->format('Y-m-d'));
-            } elseif ($period === 'thisMonth') {
-                $query->whereYear('date', now()->year)
-                    ->whereMonth('date', now()->month);
-            } elseif ($period === 'lastMonth') {
-                $lastMonth = now()->subMonth();
-                $query->whereYear('date', $lastMonth->year)
-                    ->whereMonth('date', $lastMonth->month);
-            } elseif ($period === 'thisYear') {
-                $query->whereYear('date', now()->year);
+                return array_map(function ($row) {
+                    return [
+                        'path' => $row['dimensions'][0] ?? '',
+                        'title' => $row['dimensions'][1] ?? '',
+                        'views' => (int) ($row['metrics'][0] ?? 0),
+                        'unique_visitors' => (int) ($row['metrics'][1] ?? 0),
+                        'avg_time' => (int) ($row['metrics'][2] ?? 0),
+                        'bounce_rate' => (float) ($row['metrics'][3] ?? 0.0),
+                    ];
+                }, $rows);
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch top pages from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return [];
             }
+        }, $this->cache->getTtl('daily'));
+    }
 
-            return $query->top($limit)->get()->map(function ($page) {
-                return [
-                    'path' => $page->page_path,
-                    'title' => $page->page_title,
-                    'views' => $page->page_views,
-                    'unique_visitors' => $page->unique_visitors,
-                    'avg_time' => $page->avg_time_on_page,
-                    'bounce_rate' => $page->bounce_rate,
-                ];
-            })->toArray();
-        }, $this->cache->getTtl('historical'));
+    /**
+     * Get page views for a specific article/page path - fetch directly from Google Analytics API.
+     * 
+     * Note: This method is optimized with caching. For multiple articles, use getAllPagesViews() instead.
+     */
+    public function articleViews(string $pagePath, ?string $period = null): int
+    {
+        $period = $period ?? $this->period;
+
+        return $this->cache->remember('pages', "views_{$pagePath}_{$period}", function () use ($pagePath, $period) {
+            try {
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    ['pagePath'],
+                    ['screenPageViews'],
+                    $dateRange['start'],
+                    $dateRange['end']
+                );
+
+                // Find the specific page path
+                foreach ($rows as $row) {
+                    if (isset($row['dimensions'][0]) && $row['dimensions'][0] === $pagePath) {
+                        return (int) ($row['metrics'][0] ?? 0);
+                    }
+                }
+
+                return 0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch article views from Google Analytics', [
+                    'page_path' => $pagePath,
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0;
+            }
+        }, $this->cache->getTtl('daily'));
+    }
+
+    /**
+     * Get views for all pages at once - optimized for multiple articles.
+     * 
+     * This method fetches all pages in a single API call, then returns views for specific paths.
+     * Much faster than calling articleViews() multiple times!
+     * 
+     * @param array $pagePaths Array of page paths to get views for
+     * @param string|null $period Period (today, thisMonth, lastMonth, etc.)
+     * @return array Associative array: ['/path/to/page' => views_count, ...]
+     */
+    public function getAllPagesViews(array $pagePaths = [], ?string $period = null): array
+    {
+        $period = $period ?? $this->period;
+
+        return $this->cache->remember('pages', "all_views_{$period}", function () use ($pagePaths, $period) {
+            try {
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    ['pagePath'],
+                    ['screenPageViews'],
+                    $dateRange['start'],
+                    $dateRange['end']
+                );
+
+                // Convert rows to associative array
+                $views = [];
+                foreach ($rows as $row) {
+                    if (isset($row['dimensions'][0])) {
+                        $path = $row['dimensions'][0];
+                        $views[$path] = (int) ($row['metrics'][0] ?? 0);
+                    }
+                }
+
+                // If specific paths requested, filter results
+                if (!empty($pagePaths)) {
+                    $filtered = [];
+                    foreach ($pagePaths as $path) {
+                        $filtered[$path] = $views[$path] ?? 0;
+                    }
+                    return $filtered;
+                }
+
+                return $views;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch all pages views from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return [];
+            }
+        }, $this->cache->getTtl('daily'));
     }
 
     /**
@@ -252,119 +345,218 @@ class AnalyticsService
     }
 
     /**
-     * Get visitors from daily snapshots.
+     * Get visitors from daily snapshots - fetch directly from Google Analytics API.
      */
     protected function getVisitorsFromDaily(?string $period): int
     {
         return $this->cache->remember('daily', "visitors_{$period}", function () use ($period) {
-            $query = AnalyticsDailySnapshot::query();
-
-            if ($period === 'today') {
-                $query->forDate(today()->format('Y-m-d'));
-                return $query->first()?->visitors ?? 0;
-            } elseif ($period === 'thisMonth') {
-                return $query->thisMonth()->sum('visitors');
-            } elseif ($period === 'lastMonth') {
-                return $query->lastMonth()->sum('visitors');
-            } elseif ($period === 'thisYear') {
-                return $query->thisYear()->sum('visitors');
+            try {
+                // Fetch directly from Google Analytics API
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    [],
+                    ['totalUsers'],
+                    $dateRange['start'],
+                    $dateRange['end']
+                );
+                // Extract metric value from first row
+                if (!empty($rows) && isset($rows[0]['metrics'][0])) {
+                    return (int) $rows[0]['metrics'][0];
+                }
+                return 0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch visitors from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0;
             }
-
-            return 0;
         }, $this->cache->getTtl('daily'));
+    }
+    
+    /**
+     * Get date range for period.
+     */
+    protected function getDateRangeForPeriod(?string $period): array
+    {
+        if ($period === 'today') {
+            return [
+                'start' => today()->format('Y-m-d'),
+                'end' => today()->format('Y-m-d'),
+            ];
+        } elseif ($period === 'thisMonth') {
+            return [
+                'start' => now()->startOfMonth()->format('Y-m-d'),
+                'end' => today()->format('Y-m-d'),
+            ];
+        } elseif ($period === 'lastMonth') {
+            return [
+                'start' => now()->subMonth()->startOfMonth()->format('Y-m-d'),
+                'end' => now()->subMonth()->endOfMonth()->format('Y-m-d'),
+            ];
+        } elseif ($period === 'thisYear') {
+            return [
+                'start' => now()->startOfYear()->format('Y-m-d'),
+                'end' => today()->format('Y-m-d'),
+            ];
+        }
+        
+        return [
+            'start' => today()->format('Y-m-d'),
+            'end' => today()->format('Y-m-d'),
+        ];
     }
 
     /**
-     * Get page views from daily snapshots.
+     * Get page views from daily snapshots - fetch directly from Google Analytics API.
      */
     protected function getPageViewsFromDaily(?string $period): int
     {
         return $this->cache->remember('daily', "page_views_{$period}", function () use ($period) {
-            $query = AnalyticsDailySnapshot::query();
-
-            if ($period === 'today') {
-                $query->forDate(today()->format('Y-m-d'));
-                return $query->first()?->page_views ?? 0;
-            } elseif ($period === 'thisMonth') {
-                return $query->thisMonth()->sum('page_views');
-            } elseif ($period === 'lastMonth') {
-                return $query->lastMonth()->sum('page_views');
-            } elseif ($period === 'thisYear') {
-                return $query->thisYear()->sum('page_views');
+            try {
+                // Fetch directly from Google Analytics API
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    [],
+                    ['screenPageViews'],
+                    $dateRange['start'],
+                    $dateRange['end']
+                );
+                // Extract metric value from first row
+                if (!empty($rows) && isset($rows[0]['metrics'][0])) {
+                    return (int) $rows[0]['metrics'][0];
+                }
+                return 0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch page views from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0;
             }
-
-            return 0;
         }, $this->cache->getTtl('daily'));
     }
 
     /**
-     * Get sessions from daily snapshots.
+     * Get sessions from daily snapshots - fetch directly from Google Analytics API.
      */
     protected function getSessionsFromDaily(?string $period): int
     {
         return $this->cache->remember('daily', "sessions_{$period}", function () use ($period) {
-            $query = AnalyticsDailySnapshot::query();
-
-            if ($period === 'today') {
-                $query->forDate(today()->format('Y-m-d'));
-                return $query->first()?->sessions ?? 0;
-            } elseif ($period === 'thisMonth') {
-                return $query->thisMonth()->sum('sessions');
-            } elseif ($period === 'lastMonth') {
-                return $query->lastMonth()->sum('sessions');
-            } elseif ($period === 'thisYear') {
-                return $query->thisYear()->sum('sessions');
+            try {
+                // Fetch directly from Google Analytics API
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    [],
+                    ['sessions'],
+                    $dateRange['start'],
+                    $dateRange['end']
+                );
+                // Extract metric value from first row
+                if (!empty($rows) && isset($rows[0]['metrics'][0])) {
+                    return (int) $rows[0]['metrics'][0];
+                }
+                return 0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch sessions from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0;
             }
-
-            return 0;
         }, $this->cache->getTtl('daily'));
     }
 
     /**
-     * Get bounce rate from daily snapshots.
+     * Get bounce rate from daily snapshots - fetch directly from Google Analytics API.
      */
     protected function getBounceRateFromDaily(?string $period): float
     {
         return $this->cache->remember('daily', "bounce_rate_{$period}", function () use ($period) {
-            $query = AnalyticsDailySnapshot::query();
-
-            if ($period === 'today') {
-                $query->forDate(today()->format('Y-m-d'));
-                return (float) ($query->first()?->bounce_rate ?? 0);
-            } elseif ($period === 'thisMonth') {
-                return (float) round($query->thisMonth()->avg('bounce_rate'), 2);
-            } elseif ($period === 'lastMonth') {
-                return (float) round($query->lastMonth()->avg('bounce_rate'), 2);
+            try {
+                // Fetch directly from Google Analytics API
+                $dateRange = $this->getDateRangeForPeriod($period);
+                $rows = $this->client->runReport(
+                    [],
+                    ['bounceRate'],
+                    $dateRange['start'],
+                    $dateRange['end']
+                );
+                // Extract metric value from first row
+                if (!empty($rows) && isset($rows[0]['metrics'][0])) {
+                    return (float) $rows[0]['metrics'][0];
+                }
+                return 0.0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch bounce rate from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0.0;
             }
-
-            return 0.0;
         }, $this->cache->getTtl('daily'));
     }
 
     /**
-     * Get visitors from hourly snapshots.
+     * Get visitors from hourly snapshots - fetch directly from Google Analytics API.
      */
     protected function getVisitorsFromHourly(?string $period): int
     {
-        if ($period === 'today') {
-            return AnalyticsHourlySnapshot::where('date', today())
-                ->sum('visitors');
-        }
-
-        return 0;
+        return $this->cache->remember('hourly', "visitors_{$period}", function () use ($period) {
+            try {
+                if ($period === 'today') {
+                    // Fetch directly from Google Analytics API for today
+                    $rows = $this->client->runReport(
+                        [],
+                        ['totalUsers'],
+                        today()->format('Y-m-d'),
+                        today()->format('Y-m-d')
+                    );
+                    // Extract metric value from first row
+                    if (!empty($rows) && isset($rows[0]['metrics'][0])) {
+                        return (int) $rows[0]['metrics'][0];
+                    }
+                }
+                return 0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch hourly visitors from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0;
+            }
+        }, $this->cache->getTtl('hourly'));
     }
 
     /**
-     * Get page views from hourly snapshots.
+     * Get page views from hourly snapshots - fetch directly from Google Analytics API.
      */
     protected function getPageViewsFromHourly(?string $period): int
     {
-        if ($period === 'today') {
-            return AnalyticsHourlySnapshot::where('date', today())
-                ->sum('page_views');
-        }
-
-        return 0;
+        return $this->cache->remember('hourly', "page_views_{$period}", function () use ($period) {
+            try {
+                if ($period === 'today') {
+                    // Fetch directly from Google Analytics API for today
+                    $rows = $this->client->runReport(
+                        [],
+                        ['screenPageViews'],
+                        today()->format('Y-m-d'),
+                        today()->format('Y-m-d')
+                    );
+                    // Extract metric value from first row
+                    if (!empty($rows) && isset($rows[0]['metrics'][0])) {
+                        return (int) $rows[0]['metrics'][0];
+                    }
+                }
+                return 0;
+            } catch (\Exception $e) {
+                Log::warning('Failed to fetch hourly page views from Google Analytics', [
+                    'period' => $period,
+                    'error' => $e->getMessage(),
+                ]);
+                return 0;
+            }
+        }, $this->cache->getTtl('hourly'));
     }
 
     /**
@@ -523,12 +715,5 @@ class AnalyticsService
         return round((($current - $previous) / $previous) * 100, 2);
     }
 
-    /**
-     * Get article analytics service.
-     */
-    public function articles(): \Shammaa\LaravelGoogleAnalytics\Services\ArticleViewTracker
-    {
-        return app(\Shammaa\LaravelGoogleAnalytics\Services\ArticleViewTracker::class);
-    }
 }
 

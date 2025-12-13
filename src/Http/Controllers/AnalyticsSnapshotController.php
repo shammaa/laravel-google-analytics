@@ -313,5 +313,60 @@ class AnalyticsSnapshotController extends Controller
             ], 500);
         }
     }
+
+    /**
+     * Check workers status (schedule:work and queue:work).
+     * 
+     * Note: This only checks status - it doesn't start the workers.
+     * Workers must be started via Supervisor or terminal.
+     */
+    public function workersStatus(): JsonResponse
+    {
+        try {
+            $scheduleRunning = false;
+            $queueRunning = false;
+
+            // Check if schedule:work is running
+            if (function_exists('exec')) {
+                $scheduleCheck = @exec('pgrep -f "schedule:work"');
+                $scheduleRunning = !empty($scheduleCheck);
+            }
+
+            // Check if queue:work is running
+            if (function_exists('exec')) {
+                $queueCheck = @exec('pgrep -f "queue:work"');
+                $queueRunning = !empty($queueCheck);
+            }
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'schedule_work' => [
+                        'running' => $scheduleRunning,
+                        'status' => $scheduleRunning ? 'Running ✅' : 'Not Running ❌',
+                        'message' => $scheduleRunning 
+                            ? 'Scheduler is running' 
+                            : 'Scheduler is not running. Please start it via Supervisor or terminal.',
+                    ],
+                    'queue_work' => [
+                        'running' => $queueRunning,
+                        'status' => $queueRunning ? 'Running ✅' : 'Not Running ❌',
+                        'message' => $queueRunning 
+                            ? 'Queue worker is running' 
+                            : 'Queue worker is not running. Please start it via Supervisor or terminal.',
+                    ],
+                    'all_running' => $scheduleRunning && $queueRunning,
+                ],
+                'message' => $scheduleRunning && $queueRunning 
+                    ? 'All workers are running!' 
+                    : 'Some workers are not running. Please check Supervisor configuration.',
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => "Failed to check workers status: {$e->getMessage()}",
+            ], 500);
+        }
+    }
 }
 

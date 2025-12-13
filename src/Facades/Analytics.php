@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\Facade;
  * @method static mixed sessions(?string $period = null)
  * @method static mixed bounceRate(?string $period = null)
  * @method static array topPages(int $limit = 10, ?string $period = null)
+ * @method static int articleViews(string $pagePath, ?string $period = null)
+ * @method static array getAllPagesViews(array $pagePaths = [], ?string $period = null)
  * @method static array topReferrers(int $limit = 10, ?string $period = null)
  * @method static array deviceTypes(?string $period = null)
  * @method static array topCountries(int $limit = 10, ?string $period = null)

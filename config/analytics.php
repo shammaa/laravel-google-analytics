@@ -82,11 +82,59 @@ return [
     | Scheduled Snapshots Configuration
     |--------------------------------------------------------------------------
     |
-    | Automated snapshot schedules.
+    | Automated snapshot schedules. Snapshots are fetched from Google Analytics
+    | and stored in database using Laravel Queue for better performance.
+    |
+    | The scheduler uses Laravel's Task Scheduler + Queue pattern:
+    | - Scheduler only triggers jobs (lightweight)
+    | - Heavy work (API calls) runs in background queue
+    | - No need for multiple cron jobs - just one scheduler
     |
     */
 
     'snapshots' => [
+        /*
+        |--------------------------------------------------------------------------
+        | Fetch Interval (Minutes)
+        |--------------------------------------------------------------------------
+        |
+        | How often to fetch data from Google Analytics API.
+        | Default: 15 minutes (every quarter hour)
+        | 
+        | Simply change this number to control how often data is fetched:
+        | - 15 = Every 15 minutes (quarterly) ✅ Default
+        | - 30 = Every 30 minutes (half-hourly)
+        | - 60 = Every hour
+        | - 5 = Every 5 minutes (more frequent, higher API usage)
+        | - Any number you want!
+        |
+        | The scheduler will automatically use this value.
+        |
+        */
+        'fetch_interval' => env('ANALYTICS_FETCH_INTERVAL', 15), // minutes
+        
+        /*
+        |--------------------------------------------------------------------------
+        | Use Queue for Fetching
+        |--------------------------------------------------------------------------
+        |
+        | Whether to use Laravel Queue for fetching data from Google Analytics.
+        | Recommended: true (prevents blocking your application)
+        |
+        */
+        'use_queue' => env('ANALYTICS_USE_QUEUE', true),
+        
+        /*
+        |--------------------------------------------------------------------------
+        | Queue Name
+        |--------------------------------------------------------------------------
+        |
+        | The queue name to use for analytics jobs.
+        | Default: 'default'
+        |
+        */
+        'queue_name' => env('ANALYTICS_QUEUE_NAME', 'default'),
+        
         'hourly' => [
             'enabled' => env('ANALYTICS_SNAPSHOT_HOURLY', true),
             'time' => ':00', // Every hour at :00
@@ -161,22 +209,6 @@ return [
         'prefix' => env('ANALYTICS_ROUTES_PREFIX', 'admin/analytics'),
         'middleware' => env('ANALYTICS_ROUTES_MIDDLEWARE', 'web,auth'),
         'name_prefix' => 'analytics.',
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Article View Tracking Configuration
-    |--------------------------------------------------------------------------
-    |
-    | Configuration for tracking article/page views directly in database.
-    | This provides accurate, real-time view counts for your articles.
-    |
-    */
-
-    'article_tracking' => [
-        'enabled' => env('ANALYTICS_ARTICLE_TRACKING_ENABLED', true),
-        'prevent_duplicates' => env('ANALYTICS_ARTICLE_TRACKING_PREVENT_DUPLICATES', true),
-        'track_bots' => env('ANALYTICS_ARTICLE_TRACKING_TRACK_BOTS', false),
     ],
 
 ];
