@@ -1,0 +1,24 @@
+/vendor/
+/node_modules/
+/.idea/
+/.vscode/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.phpunit.result.cache
+/.phpunit.cache/
+coverage/
+/build/
+
+# Don't commit documentation MD files (except README and LICENSE)
+*.md
+!README.md
+!LICENSE
+
+# Google Analytics credentials
+/credentials/
+*.json
+!composer.json
+!package.json
+
